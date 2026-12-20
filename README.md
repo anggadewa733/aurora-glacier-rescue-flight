@@ -5,7 +5,8 @@
 [![reward](https://make.fun/badge/best-flight-game-20261220-1200/anggadewa733/aurora-glacier-rescue-flight/reward.svg)](https://make.fun/c/best-flight-game-20261220-1200)
 
 A chase-view medevac flight game over an aurora-lit glacier fjord, built for
-[make.fun](https://make.fun/c/best-flight-game-20261220-1200). You fly a twin-prop
+the [make.fun flight-game bounty](https://make.fun/bounty/best-flight-game-20261220-1200)
+([competition page](https://make.fun/c/best-flight-game-20261220-1200)). You fly a twin-prop
 rescue plane — red cross on the spine, skis underneath, instruments lit — through
 four missions:
 
