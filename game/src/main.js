@@ -1,10 +1,15 @@
 // AURORA RESCUE — Glacier Medevac Flight.
-// Chase-view flight game: aurora fjord rings, crevasse slalom, storm
-// medkit rescue and a night ice-runway landing, with lit instruments
-// (altitude / airspeed / heading) on a dense HUD the whole way.
-// Keyboard + mouse, WebAudio sound, no assets and no network.
+// THE HOOK: every soul you winch aboard makes her heavier — +70 kg a soul,
+// cabin of 6, and the weight stays aboard all campaign: stall speed climbs
+// 64 -> 88 kt, pitch/climb go sluggish, fuel burn rises, and the final
+// ice-runway landing is flown heavy. 120 procedural sorties:
+// 4 missions x 6 storm seeds (Q/E, re-lays the course) x 5 aurora skies
+// (Z/X, re-lights it). Dense lit HUD, keyboard + mouse, WebAudio, no assets.
 
-import { MISSIONS, buildCourse, objectiveTotal } from "./world.js";
+import {
+  MISSIONS, STORMS, SKIES, SORTIE_TOTAL, SOUL_KG, CABIN_SOULS,
+  stallSpeedKt, buildCourse, objectiveTotal,
+} from "./world.js";
 import { drawScene } from "./render.js";
 import { drawHud, drawCard } from "./hud.js";
 import { ensureAudio, engineSound, toggleMute, audioMuted, sfx } from "./audio.js";
@@ -15,6 +20,7 @@ const statusEl = document.getElementById("status");
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get("seed") || 7);
 const shot = params.get("shot");
+const clampIndex = (v, n) => ((Math.round(v) % n) + n) % n;
 
 let W = 1280, H = 1024;
 function resize() {
@@ -31,7 +37,10 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 const state = {
   phase: "title", // title | brief | fly | grade | over
-  mission: 0, course: buildCourse(0, seed), objectiveTotal: objectiveTotal(0),
+  stormIndex: clampIndex(Number(params.get("storm") ?? 2), STORMS.length),
+  skyIndex: clampIndex(Number(params.get("sky") ?? 0), SKIES.length),
+  souls: 0, soulsAtMissionStart: 0, // cabin load: +70 kg per soul, max 6
+  mission: 0, course: null, objectiveTotal: objectiveTotal(0),
   t: 0, z: 0, x: 0, alt: 900, speed: 128, heading: 90,
   pitch: 0, roll: 0, vspeed: 0, throttle: 0.68,
   fuel: 100, hull: 100, score: 0, combo: 1, objectives: 0,
@@ -41,6 +50,10 @@ const state = {
   nextLabel: "", nextHint: "", landed: false, grade: "", totalScore: 0,
   stallBeepT: 0, shake: 0,
 };
+state.course = buildCourse(0, seed, state.stormIndex, state.skyIndex);
+// Weight readouts shared by physics, HUD and the play-test hook.
+const loadKg = () => state.souls * SOUL_KG;
+const stallKt = () => stallSpeedKt(state.souls);
 const keys = new Set();
 const mouse = { x: 0.5, y: 0.5, active: false };
 
@@ -49,10 +62,16 @@ function say(text, color = "#ffd54f") {
   statusEl.textContent = text;
 }
 
-function startMission(index, keepScore) {
+// keepScore: advancing through the campaign. carryLoad: the souls (and
+// their +70 kg each) stay aboard into the next mission; a restart instead
+// rewinds the cabin to how it was when this mission began.
+function startMission(index, keepScore, carryLoad) {
   state.mission = index;
-  state.course = buildCourse(index, seed);
+  state.course = buildCourse(index, seed, state.stormIndex, state.skyIndex);
   state.objectiveTotal = objectiveTotal(index);
+  if (!keepScore) state.souls = 0;
+  else if (!carryLoad) state.souls = state.soulsAtMissionStart;
+  state.soulsAtMissionStart = state.souls;
   state.z = 0; state.x = 0; state.pitch = 0; state.roll = 0;
   state.alt = index === 3 ? 850 : 900;
   state.speed = index === 3 ? 122 : 132;
@@ -163,15 +182,21 @@ function step(dt) {
     rollIn = clamp((mouse.x - 0.5) * 3.2, -1, 1);
     pitchIn = clamp((0.5 - mouse.y) * 2.6, -1, 1);
   }
-  state.roll = lerp(state.roll, rollIn, dt * 5);
+  // WEIGHT: every soul aboard (+70 kg) dulls the controls. A full cabin
+  // (6 souls, +420 kg) answers pitch/roll ~40% slower than an empty one.
+  const heaviness = 1 - state.souls * 0.07;
+  state.roll = lerp(state.roll, rollIn, dt * 5 * heaviness);
   // Pitch holds most of its trim when the stick is released, so a descent
   // continues until the pilot flares — essential for the RWY 09 landing.
-  state.pitch = lerp(state.pitch, pitchIn * 0.58, dt * (pitchIn !== 0 ? 4 : 0.55));
+  state.pitch = lerp(state.pitch, pitchIn * 0.58,
+    dt * (pitchIn !== 0 ? 4 * heaviness : 0.55));
 
-  // Airspeed chases throttle; climbing bleeds it, diving gains it.
-  const targetSpeed = 46 + state.throttle * 128 - state.pitch * 34;
+  // Airspeed chases throttle; climbing bleeds it, diving gains it, and a
+  // heavy cabin drags the whole envelope down 3 kt per soul.
+  const targetSpeed = 46 + state.throttle * 128 - state.pitch * 34 - state.souls * 3;
   state.speed = lerp(state.speed, targetSpeed, dt * 0.55);
-  state.stalling = state.speed < 64;
+  // Stall speed rises with load: 64 kt empty, 88 kt with 6 souls aboard.
+  state.stalling = state.speed < stallKt();
   if (state.stalling) {
     state.pitch = lerp(state.pitch, -0.75, dt * 2.2);
     state.shake = Math.max(state.shake, 0.55);
@@ -186,13 +211,17 @@ function step(dt) {
   state.x = clamp(state.x, -2.5, 2.5);
   state.heading = 90 + state.roll * 26 + state.windNow * 7;
 
-  // Altitude from pitch and speed; ground is unforgiving.
-  const climb = state.pitch * (state.speed - 52) * 55 - (state.stalling ? 2600 : 0);
+  // Altitude from pitch and speed; ground is unforgiving. Weight taxes
+  // climb 8% per soul and adds a constant sink the engines must carry.
+  const climb = state.pitch * (state.speed - 52) * 55 * (1 - state.souls * 0.08)
+    - state.souls * 90 - (state.stalling ? 2600 : 0);
   state.vspeed = lerp(state.vspeed, climb, dt * 3);
   state.alt += (state.vspeed / 60) * dt;
   state.alt = clamp(state.alt, 0, 3200);
   state.z += state.speed * 2.55 * dt;
-  state.fuel = clamp(state.fuel - dt * (0.55 + state.throttle * 0.85), 0, 100);
+  // Fuel burn rises 12% per soul aboard — rescuing everyone is thirsty.
+  state.fuel = clamp(state.fuel
+    - dt * (0.55 + state.throttle * 0.85) * (1 + state.souls * 0.12), 0, 100);
   if (state.fuel <= 0) { state.throttle = 0; say("⛽ TANKS DRY — GLIDE!", "#ff8a80"); }
   state.timeLeft -= dt;
   engineSound(state.throttle, state.speed, true);
@@ -237,25 +266,33 @@ function checkCourseObjects(dt) {
       state.score += 120; say("⛽ FUEL +42%", "#a7ffcb"); sfx.fuel();
     }
     if (o.kind === "survivor" && Math.abs(dz) < 260 && Math.abs(o.x - state.x) < 0.6 &&
-        state.alt < 430 && state.speed < 112) {
-      state.winching = true;
-      state.winchT += dt;
-      if (state.winchT > 0.85) {
-        o.done = true; state.winchT = 0;
-        award(500, "🧍 SURVIVOR WINCHED ABOARD"); sfx.winch();
+        state.alt < 430 && state.speed < 112 && state.speed > stallKt()) {
+      if (state.souls >= CABIN_SOULS) {
+        // Cabin full at 6 souls / +420 kg: she cannot lift another.
+        if (!o.fullWarned) { o.fullWarned = true; say("🧍 CABIN FULL — 6/6 SOULS · +420 KG", "#ffcc80"); }
+      } else {
+        state.winching = true;
+        state.winchT += dt;
+        if (state.winchT > 0.85) {
+          o.done = true; state.winchT = 0;
+          state.souls += 1; // +70 kg, aboard for the rest of the campaign
+          award(500, `🧍 SOUL ABOARD ${state.souls}/${CABIN_SOULS} · +${loadKg()} KG · STALL ${stallKt()} KT`);
+          sfx.winch();
+        }
       }
     }
     if (o.kind === "pad" && dz < -260) { o.hit = true; state.combo = 1; say("✚ PAD FLOWN PAST", "#ffcc80"); }
     if (o.kind === "runway" && dz < 750 && !state.landed) {
       const aligned = Math.abs(state.x) < 0.42;
       if (state.alt <= 78) {
-        if (aligned && state.speed <= 122 && state.vspeed > -1450) {
+        // Heavy landings punish sink: tolerance tightens 80 ft/min per soul.
+        if (aligned && state.speed <= 122 && state.vspeed > -1450 + state.souls * 80) {
           state.landed = true; o.done = true;
           const butter = state.vspeed > -520 && state.speed < 104;
           award(butter ? 900 : 600, butter ? "🛬 BUTTER LANDING RWY 09" : "🛬 LANDED RWY 09");
           sfx.touchdown();
-          finishMission(butter ? "A greaser on the ice. The team is home."
-            : "Down safe on RWY 09. The team is home.");
+          finishMission(butter ? `A greaser at +${loadKg()} kg. All ${state.souls} souls home.`
+            : `Down safe on RWY 09 at +${loadKg()} kg. All ${state.souls} souls home.`);
         } else {
           state.alt = 330; state.pitch = 0.5; o.hit = false;
           damage(14, aligned ? "🛬 TOO FAST / TOO HARD — GO AROUND" : "🛬 OFF THE STRIP — GO AROUND");
@@ -270,40 +307,52 @@ function checkCourseObjects(dt) {
 // --- screens ----------------------------------------------------------------
 
 function drawTitle() {
-  drawCard(ctx, W, H, { height: 640, items: [
-    { text: "✚ AURORA RESCUE ✚", big: true, size: 74, color: "#ffd54f", gap: 66 },
-    { text: "GLACIER MEDEVAC FLIGHT", big: true, size: 40, color: "#8fe3ff", gap: 62 },
-    { text: "Four missions over one aurora fjord: gold rings,", size: 25, gap: 36 },
-    { text: "a crevasse slalom, a storm medkit rescue,", size: 25, gap: 36 },
-    { text: "and a night landing on the ice runway RWY 09.", size: 25, gap: 54 },
-    { text: "↑↓ pitch · ←→ / A D bank · W S throttle · mouse steers", size: 24, color: "#a7ffcb", gap: 38 },
-    { text: "SPACE drop medkit · P pause · M mute · R restart", size: 24, color: "#a7ffcb", gap: 58 },
-    { text: "Watch ALTITUDE · AIRSPEED · HEADING — don't stall her.", size: 24, color: "#ffcc80", gap: 62 },
+  const c = state.course;
+  drawCard(ctx, W, H, { height: 690, items: [
+    { text: "✚ AURORA RESCUE ✚", big: true, size: 74, color: "#ffd54f", gap: 62 },
+    { text: "EVERY SOUL YOU WINCH MAKES HER HEAVIER", big: true, size: 37, color: "#ffcc80", gap: 52 },
+    { text: "+70 kg a soul · cabin 6 = +420 kg · stall 64 → 88 kt", size: 26, color: "#ffffff", gap: 42 },
+    { text: "Sluggish pitch, weaker climb, thirstier engines —", size: 24, gap: 34 },
+    { text: "and the weight stays aboard for the ice-runway landing.", size: 24, gap: 50 },
+    { text: `${SORTIE_TOTAL} SORTIES = 4 missions × 6 storm seeds × 5 aurora skies`,
+      big: true, size: 31, color: "#8fe3ff", gap: 46 },
+    { text: `SORTIE ${c.sortie}/${SORTIE_TOTAL} · STORM ${state.stormIndex + 1}/6 ${c.storm.name} · SKY ${state.skyIndex + 1}/5 ${c.sky.name}`,
+      size: 24, color: "#a7ffcb", gap: 38 },
+    { text: "Q / E storm seed (re-lays course) · Z / X aurora sky", size: 24, color: "#a7ffcb", gap: 50 },
+    { text: "↑↓ pitch · ←→ bank · W S throttle · SPACE medkit · mouse steers", size: 23, gap: 54 },
     { text: "▶  PRESS ENTER OR CLICK TO FLY", big: true, size: 38, color: "#ffffff", gap: 40 },
   ]});
 }
 
 function drawBrief() {
   const m = MISSIONS[state.mission];
-  drawCard(ctx, W, H, { height: 470, items: [
-    { text: m.title, big: true, size: 52, color: "#ffd54f", gap: 70 },
-    { text: m.brief, size: 27, gap: 52 },
-    { text: "OBJECTIVE: " + m.objective, size: 26, color: "#a7ffcb", gap: 46 },
+  const c = state.course;
+  drawCard(ctx, W, H, { height: 560, items: [
+    { text: m.title, big: true, size: 52, color: "#ffd54f", gap: 62 },
+    { text: `SORTIE ${c.sortie}/${SORTIE_TOTAL} · STORM ${state.stormIndex + 1}/6 ${c.storm.name} · SKY ${state.skyIndex + 1}/5 ${c.sky.name}`,
+      size: 24, color: "#8fe3ff", gap: 44 },
+    { text: m.brief, size: 27, gap: 48 },
+    { text: "OBJECTIVE: " + m.objective, size: 25, color: "#a7ffcb", gap: 44 },
+    { text: `LOAD ${state.souls}/${CABIN_SOULS} SOULS · +${loadKg()} KG · STALL ${stallKt()} KT`,
+      big: true, size: 34, color: state.souls >= 4 ? "#ffcc80" : "#ffffff", gap: 52 },
     { text: `ALT ${Math.round(state.alt)} ft · ${Math.round(state.speed)} kt · HDG 090° · FUEL ${Math.round(state.fuel)}%`,
-      size: 25, color: "#8fe3ff", gap: 66 },
+      size: 25, color: "#8fe3ff", gap: 44 },
+    { text: "Q / E storm seed · Z / X aurora sky (before you roll)", size: 23, color: "#a7ffcb", gap: 56 },
     { text: "▶  ENTER / CLICK — THROTTLES UP", big: true, size: 36, gap: 40 },
   ]});
 }
 
 function drawGrade() {
   const last = state.phase === "over";
-  drawCard(ctx, W, H, { height: 560, items: [
+  drawCard(ctx, W, H, { height: 610, items: [
     { text: last ? "✚ ALL SOULS HOME ✚" : "MISSION COMPLETE", big: true, size: 54, color: "#ffd54f", gap: 64 },
     { text: state.finishReason || "", size: 26, gap: 52 },
     { text: "GRADE  " + state.grade, big: true, size: 92,
       color: state.grade === "S" ? "#ffd54f" : "#a7ffcb", gap: 96 },
     { text: `Objectives ${state.objectives}/${state.objectiveTotal} · Hull ${Math.round(state.hull)}% · Fuel ${Math.round(state.fuel)}%`,
-      size: 26, color: "#8fe3ff", gap: 46 },
+      size: 26, color: "#8fe3ff", gap: 42 },
+    { text: `LOAD ${state.souls}/${CABIN_SOULS} SOULS · +${loadKg()} KG · STALL ${stallKt()} KT · SORTIE ${state.course.sortie}/${SORTIE_TOTAL}`,
+      size: 25, color: "#ffcc80", gap: 46 },
     { text: `Mission score ${state.score.toLocaleString("en-US")} · Total ${state.totalScore.toLocaleString("en-US")}`,
       size: 28, gap: 62 },
     { text: last ? "▶  ENTER — FLY THE WHOLE RESCUE AGAIN" : "▶  ENTER — NEXT MISSION",
@@ -336,6 +385,10 @@ function frame(now) {
     heading: Math.round(state.heading), score: state.score,
     objectives: state.objectives, fuel: Math.round(state.fuel),
     hull: Math.round(state.hull), landed: state.landed, grade: state.grade,
+    souls: state.souls, loadKg: loadKg(), stallKt: stallKt(),
+    sortie: state.course.sortie, sortieTotal: SORTIE_TOTAL,
+    stormIndex: state.stormIndex, skyIndex: state.skyIndex,
+    storm: state.course.storm.name, sky: state.course.sky.name,
   };
 }
 
@@ -345,8 +398,27 @@ function advance() {
   ensureAudio();
   if (state.phase === "title") startMission(0, false);
   else if (state.phase === "brief") { state.phase = "fly"; say(MISSIONS[state.mission].objective, "#a7ffcb"); }
-  else if (state.phase === "grade") startMission(state.mission + 1, true);
-  else if (state.phase === "over") startMission(0, false);
+  else if (state.phase === "grade") startMission(state.mission + 1, true, true);
+  else if (state.phase === "over") {
+    // Replay auto-advances to the next storm seed: a fresh sortie layout.
+    state.stormIndex = clampIndex(state.stormIndex + 1, STORMS.length);
+    startMission(0, false);
+  }
+}
+
+// Q/E cycles the storm seed (course re-lays, wind/fog scale), Z/X cycles
+// the aurora sky (palette + aurora colours). Title/brief only, so a sortie
+// is chosen before rolling — 4 x 6 x 5 = 120 of them.
+function cycleSortie(dStorm, dSky) {
+  if (state.phase !== "title" && state.phase !== "brief") return false;
+  state.stormIndex = clampIndex(state.stormIndex + dStorm, STORMS.length);
+  state.skyIndex = clampIndex(state.skyIndex + dSky, SKIES.length);
+  state.course = buildCourse(state.mission, seed, state.stormIndex, state.skyIndex);
+  const c = state.course;
+  say(`SORTIE ${c.sortie}/${SORTIE_TOTAL} · STORM ${state.stormIndex + 1}/6 ${c.storm.name} · SKY ${state.skyIndex + 1}/5 ${c.sky.name}`,
+    "#8fe3ff");
+  updateGuidance();
+  return true;
 }
 
 window.addEventListener("keydown", (e) => {
@@ -357,7 +429,11 @@ window.addEventListener("keydown", (e) => {
   if (key === " ") { if (state.phase === "fly") dropMedkit(); else advance(); return; }
   if (key === "p" && state.phase === "fly") { state.paused = !state.paused; return; }
   if (key === "m") { say(audioMuted() || toggleMute() ? "🔇 MUTED" : "🔊 SOUND ON"); return; }
-  if (key === "r" && state.phase !== "title") { startMission(state.mission, state.mission > 0); return; }
+  if (key === "q" && cycleSortie(-1, 0)) return;
+  if (key === "e" && cycleSortie(1, 0)) return;
+  if (key === "z" && cycleSortie(0, -1)) return;
+  if (key === "x" && cycleSortie(0, 1)) return;
+  if (key === "r" && state.phase !== "title") { startMission(state.mission, state.mission > 0, false); return; }
   keys.add(key);
 });
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
@@ -372,11 +448,13 @@ canvas.addEventListener("pointerdown", () => {
 // Screenshot staging: ?shot=cover|crevasse|storm|landing drops the plane
 // into a representative moment of each mission, HUD lit, target ahead.
 function stageShot(name) {
+  // Souls aboard rise across the shots so the LOAD/+kg/stall HUD tells the
+  // hook story at a glance: 2 -> 3 -> 5 (winching the 6th) -> 6/+420 kg.
   const setups = {
-    cover:    { mission: 0, z: 1330, x: 0.08, alt: 985, speed: 138, score: 1250, combo: 3, objectives: 2 },
-    crevasse: { mission: 1, z: 1290, x: 0.30, alt: 650, speed: 126, score: 2100, combo: 4, objectives: 3 },
-    storm:    { mission: 2, z: 990, x: 0.55, alt: 540, speed: 108, score: 3400, combo: 3, objectives: 4 },
-    landing:  { mission: 3, z: 3120, x: 0.05, alt: 300, speed: 104, score: 5200, combo: 5, objectives: 4 },
+    cover:    { mission: 0, z: 1180, x: 0.42, alt: 1118, speed: 138, score: 1250, combo: 3, objectives: 2, souls: 2 },
+    crevasse: { mission: 1, z: 1290, x: 0.30, alt: 650, speed: 126, score: 2100, combo: 4, objectives: 3, souls: 3 },
+    storm:    { mission: 2, z: 990, x: 0.55, alt: 540, speed: 108, score: 3400, combo: 3, objectives: 4, souls: 5 },
+    landing:  { mission: 3, z: 3120, x: 0.05, alt: 300, speed: 104, score: 5200, combo: 5, objectives: 4, souls: 6 },
   };
   const s = setups[name];
   if (!s) return;
@@ -386,10 +464,12 @@ function stageShot(name) {
     timeLeft: 64, t: 12.5 });
   state.heading = 90 + state.roll * 26;
   state.vspeed = s.mission === 3 ? -420 : 180;
-  if (s.mission === 2) state.dropping = 0.72;
+  if (s.mission === 2) { state.dropping = 0.72; state.winching = true; }
   updateGuidance();
-  say(s.mission === 0 ? "◯ RING THREADED  +900" : s.mission === 1 ? "▭ GATE CLEAN  +1200"
-    : s.mission === 2 ? "✚ MEDKIT AWAY" : "RWY 09 · ON GLIDEPATH", "#a7ffcb");
+  say(s.mission === 0 ? `🧍 SOUL ABOARD 2/6 · +140 KG · STALL ${stallKt()} KT`
+    : s.mission === 1 ? "▭ GATE CLEAN  +1200"
+    : s.mission === 2 ? `🧍 WINCHING SOUL 6/6 · +${loadKg()} KG ABOARD`
+    : `RWY 09 · HEAVY +${loadKg()} KG · ON GLIDEPATH`, "#a7ffcb");
 }
 if (shot) stageShot(shot);
 else updateGuidance();

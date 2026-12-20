@@ -1,6 +1,8 @@
 // AURORA RESCUE renderer: a chase view over a glacier fjord, drawn with
 // plain canvas shapes. Big readable aircraft, huge gold rings, lit pads
 // and runway approach lights — every mechanic legible at thumbnail size.
+// The 5 aurora skies re-colour the ribbons; the cabin windows fill gold
+// soul by soul and the airframe rides lower as the +70 kg souls pile up.
 
 function lerp(a, b, t) { return a + (b - a) * t; }
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -27,7 +29,8 @@ function drawSky(ctx, W, H, state) {
   grad.addColorStop(0, m.sky[0]); grad.addColorStop(0.62, m.sky[1]); grad.addColorStop(1, m.sky[2]);
   ctx.fillStyle = grad; ctx.fillRect(0, 0, W, horizon + 2);
   // Stars (brighter at night, faint at dawn).
-  const starAlpha = state.mission === 3 ? 0.95 : state.mission === 2 ? 0.25 : 0.55;
+  const starAlpha = (state.mission === 3 ? 0.95 : state.mission === 2 ? 0.25 : 0.55)
+    * (state.course.sky ? state.course.sky.stars : 1);
   ctx.fillStyle = `rgba(255,255,255,${starAlpha})`;
   for (let i = 0; i < 150; i++) {
     const sx = hash(i) * W, sy = hash(i + 500) * horizon * 0.92;
@@ -52,10 +55,12 @@ function drawSky(ctx, W, H, state) {
 // Three translucent aurora ribbons waving over the fjord.
 function drawAurora(ctx, W, H, state) {
   const t = state.t * 0.35;
+  const cols = state.course.sky ? state.course.sky.aurora
+    : ["rgba(64,255,170,0.30)", "rgba(64,220,255,0.20)", "rgba(190,110,255,0.16)"];
   const bands = [
-    { y: 0.10, amp: 34, col: "rgba(64,255,170,0.30)", w: 74 },
-    { y: 0.17, amp: 46, col: "rgba(64,220,255,0.20)", w: 96 },
-    { y: 0.06, amp: 26, col: "rgba(190,110,255,0.16)", w: 54 },
+    { y: 0.10, amp: 34, col: cols[0], w: 74 },
+    { y: 0.17, amp: 46, col: cols[1], w: 96 },
+    { y: 0.06, amp: 26, col: cols[2], w: 54 },
   ];
   for (const b of bands) {
     ctx.beginPath();
@@ -190,7 +195,10 @@ function drawGround(ctx, W, H, horizon, state) {
     const s = 4 + p * 46;
     ctx.beginPath(); ctx.ellipse(x, y, s, s * 0.28, 0, 0, 7); ctx.fill();
   }
+  // Storm-seed fog: WHITEOUT sorties bury the horizon, CALM DAWN clears it.
+  ctx.globalAlpha = clamp(state.course.fogMul || 1, 0.4, 1.9);
   ctx.fillStyle = m.fog; ctx.fillRect(0, horizon - 6, W, H * 0.10);
+  ctx.globalAlpha = 1;
 }
 
 // --- course objects -------------------------------------------------------
@@ -313,7 +321,7 @@ function drawSurvivor(ctx, p, state, obj) {
     ctx.font = `900 ${clamp(46 * p.k, 12, 62)}px system-ui, sans-serif`;
     ctx.textAlign = "center"; ctx.fillStyle = "#ffe0b2";
     ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.lineWidth = 5;
-    const label = obj.done ? "WINCHED ✓" : "SURVIVOR · FLY LOW + SLOW";
+    const label = obj.done ? "WINCHED ✓ +70 KG" : "SURVIVOR +70 KG";
     ctx.strokeText(label, 0, -150 * s); ctx.fillText(label, 0, -150 * s);
   }
   ctx.restore();
@@ -467,7 +475,9 @@ function drawWeather(ctx, W, H, state) {
 export function drawPlane(ctx, W, H, state) {
   const s = Math.min(W, H * 1.35) / 1150;
   const cx = W / 2 + state.roll * W * 0.035;
-  const cy = H * 0.70 - state.pitch * H * 0.045 + Math.sin(state.t * 2.1) * 3;
+  // She rides visibly lower as souls (+70 kg each) fill the cabin.
+  const cy = H * 0.70 - state.pitch * H * 0.045 + Math.sin(state.t * 2.1) * 3
+    + (state.souls || 0) * 5;
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(state.roll * 0.42); ctx.scale(s, s);
   // Shadow of the airframe glow / landing light cone at night.
   if (state.mission === 3 || state.mission === 2) {
@@ -535,12 +545,13 @@ export function drawPlane(ctx, W, H, state) {
   ctx.beginPath(); ctx.ellipse(0, -88, 34, 24, 0, 0, 7); ctx.fill();
   ctx.fillStyle = "rgba(140,220,255,0.75)";
   ctx.beginPath(); ctx.ellipse(-11, -96, 15, 8, -0.5, 0, 7); ctx.fill();
-  // Lit cabin windows down both sides.
-  ctx.fillStyle = "#ffd54f";
-  for (let i = 0; i < 5; i++) {
-    const y = -44 + i * 27;
-    ctx.beginPath(); ctx.ellipse(-31, y, 6.5, 9.5, 0, 0, 7); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(31, y, 6.5, 9.5, 0, 0, 7); ctx.fill();
+  // Cabin windows down both sides: one pair lights gold per soul aboard,
+  // so a full cabin (6 souls, +420 kg) glows nose to tail.
+  for (let i = 0; i < 6; i++) {
+    const y = -48 + i * 24;
+    ctx.fillStyle = i < (state.souls || 0) ? "#ffd54f" : "rgba(120,150,170,0.55)";
+    ctx.beginPath(); ctx.ellipse(-31, y, 6.5, 9, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(31, y, 6.5, 9, 0, 0, 7); ctx.fill();
   }
   // Red cheatline + big medevac cross on the spine.
   ctx.fillStyle = "#d32f2f";
@@ -570,11 +581,22 @@ export function drawPlane(ctx, W, H, state) {
     ctx.quadraticCurveTo(side * 86, 126, side * 84, 112);
     ctx.stroke();
   }
-  // Winch cable + hook when rescuing.
+  // Winch cable with the next +70 kg soul hanging on it while rescuing.
   if (state.winching) {
     ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(46, 30); ctx.lineTo(46, 190); ctx.stroke();
-    ctx.fillStyle = "#ffb020"; ctx.beginPath(); ctx.arc(46, 198, 11, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(46, 30); ctx.lineTo(118, 86); ctx.stroke();
+    ctx.strokeStyle = "#c62828"; ctx.lineWidth = 8; ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(118, 96); ctx.lineTo(118, 124);
+    ctx.moveTo(118, 104); ctx.lineTo(102, 88);
+    ctx.moveTo(118, 104); ctx.lineTo(134, 88);
+    ctx.moveTo(118, 124); ctx.lineTo(106, 148);
+    ctx.moveTo(118, 124); ctx.lineTo(130, 148);
+    ctx.stroke();
+    ctx.fillStyle = "#ffcc99"; ctx.beginPath(); ctx.arc(118, 86, 10, 0, 7); ctx.fill();
+    ctx.font = "900 25px system-ui, sans-serif"; ctx.textAlign = "left";
+    ctx.fillStyle = "#ffd54f"; ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.lineWidth = 4;
+    ctx.strokeText("+70 KG", 142, 122); ctx.fillText("+70 KG", 142, 122);
   }
   // Dropped medkit falling away.
   if (state.dropping > 0) {

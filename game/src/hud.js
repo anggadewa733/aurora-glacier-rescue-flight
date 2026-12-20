@@ -1,6 +1,8 @@
 // AURORA RESCUE HUD: dense, lit instruments with big numbers —
 // altitude, airspeed and heading readable at thumbnail size, plus a
 // compass tape, artificial horizon, throttle, fuel, hull and score.
+// The hook is always on screen: LOAD n/6 SOULS · +kg · STALL kt, and the
+// sortie identity (n/120 · storm seed · aurora sky) under the mission title.
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function pad(n, w) { return String(Math.round(n)).padStart(w, "0"); }
@@ -90,12 +92,25 @@ export function drawHud(ctx, W, H, state) {
   const u = clamp(W / 1280, 0.62, 1.25);
   drawCompass(ctx, W, state);
 
-  // Mission banner, top-left.
-  panel(ctx, 16, 14, 404 * u, 92 * u);
-  label(ctx, state.course.mission.title, 16 + 202 * u, 14 + 34 * u, 22.5 * u, "#ffd54f");
-  label(ctx, state.course.mission.objective, 16 + 202 * u, 14 + 62 * u, 16 * u, "#dff4ff");
-  label(ctx, `OBJECTIVES ${state.objectives}/${state.objectiveTotal}   ·   TIME ${Math.max(0, Math.ceil(state.timeLeft))}s`,
-    16 + 202 * u, 14 + 86 * u, 16 * u, "#8fe3ff");
+  // Mission banner, top-left: title, objective, sortie, and the LOAD hook.
+  const souls = state.souls || 0;
+  const loadKg = souls * 70;
+  const stallKt = 64 + souls * 4;
+  panel(ctx, 16, 14, 452 * u, 140 * u);
+  label(ctx, state.course.mission.title, 16 + 226 * u, 14 + 32 * u, 22.5 * u, "#ffd54f");
+  label(ctx, state.course.mission.objective, 16 + 226 * u, 14 + 58 * u, 15.5 * u, "#dff4ff");
+  label(ctx, `SORTIE ${state.course.sortie}/120 · STORM ${state.course.stormIndex + 1}/6 ${state.course.storm.name} · SKY ${state.course.skyIndex + 1}/5`,
+    16 + 226 * u, 14 + 82 * u, 15 * u, "#8fe3ff");
+  // LOAD bar: 6 cabin slots fill gold as souls come aboard (+70 kg each).
+  label(ctx, `LOAD ${souls}/6 SOULS · +${loadKg} KG · STALL ${stallKt} KT`,
+    16 + 226 * u, 14 + 110 * u, 19 * u, souls >= 5 ? "#ffcc80" : "#a7ffcb");
+  for (let i = 0; i < 6; i++) {
+    const sx = 16 + 226 * u + (i - 2.5) * 34 * u;
+    ctx.fillStyle = i < souls ? "#ffc21f" : "rgba(255,255,255,0.16)";
+    ctx.beginPath(); ctx.roundRect(sx - 13 * u, 14 + 118 * u, 26 * u, 13 * u, 4 * u); ctx.fill();
+  }
+  label(ctx, `OBJECTIVES ${state.objectives}/${state.objectiveTotal} · TIME ${Math.max(0, Math.ceil(state.timeLeft))}s`,
+    W / 2, 104 * u, 16 * u, "#8fe3ff");
 
   // Score / combo, top-right.
   panel(ctx, W - 16 - 300 * u, 14, 300 * u, 92 * u);
@@ -112,8 +127,9 @@ export function drawHud(ctx, W, H, state) {
   bigNumber(ctx, pad(state.speed, 3), lx + 104 * u, ly + 108 * u, 76 * u,
     state.stalling ? "#ff5252" : "#ffffff");
   label(ctx, "kt", lx + 196 * u, ly + 108 * u, 26 * u, "#8fe3ff");
-  label(ctx, state.stalling ? "⚠ STALL" : state.speed < 78 ? "SLOW" : "FLYING",
-    lx + 116 * u, ly + 140 * u, 19 * u, state.stalling ? "#ff5252" : "#69f0ae");
+  label(ctx, state.stalling ? "⚠ STALL" : `STALL ${stallKt} KT · +${loadKg} KG`,
+    lx + 116 * u, ly + 140 * u, 18 * u,
+    state.stalling ? "#ff5252" : souls >= 5 ? "#ffcc80" : "#69f0ae");
   label(ctx, "THROTTLE", lx + 20 * u, ly + 172 * u, 16 * u, "#8fe3ff", "left");
   label(ctx, Math.round(state.throttle * 100) + "%", lx + 212 * u, ly + 172 * u, 17 * u, "#ffffff", "right");
   drawBar(ctx, lx + 20 * u, ly + 182 * u, 192 * u, 17 * u, state.throttle, "#ffb020", "#ffb020");
@@ -157,12 +173,15 @@ export function drawHud(ctx, W, H, state) {
   }
   if (Math.abs(state.windNow) > 0.25) {
     label(ctx, (state.windNow > 0 ? "WIND →→ " : "←← WIND ") + Math.round(Math.abs(state.windNow) * 34) + " kt",
-      W / 2, 112 * u, 22 * u, "#ffcc80");
+      W / 2, 134 * u, 22 * u, "#ffcc80");
   }
   // Transient centre message (RING +300, MEDKIT AWAY, ...).
   if (state.message && state.messageT > 0) {
     ctx.globalAlpha = clamp(state.messageT, 0, 1);
-    bigNumber(ctx, state.message, W / 2, H * 0.30, 52 * u, state.messageColor || "#ffd54f");
+    // Shrink long hook messages ("SOUL ABOARD 6/6 · +420 KG · STALL 88 KT")
+    // so they always fit between the side instrument stacks.
+    const size = Math.min(52, 1180 / Math.max(12, state.message.length)) * u;
+    bigNumber(ctx, state.message, W / 2, H * 0.30, size, state.messageColor || "#ffd54f");
     ctx.globalAlpha = 1;
   }
   if (state.stalling && state.phase === "fly") {
